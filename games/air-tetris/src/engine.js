@@ -73,6 +73,7 @@ export class Tetris {
     this.score = 0;
     this.lines = 0;
     this.level = 1;
+    this.energy = 100;
     // The first clear is combo 0; subsequent consecutive clears are 1, 2, ...
     this.combo = -1;
     this.elapsed = 0;
@@ -140,14 +141,14 @@ export class Tetris {
     return true;
   }
 
-  _fits(matrix, x, y) {
+  _fits(matrix, x, y, board = this.board) {
     for (let row = 0; row < matrix.length; row++) {
       for (let col = 0; col < matrix[row].length; col++) {
         if (!matrix[row][col]) continue;
         const bx = x + col;
         const by = y + row;
         if (bx < 0 || bx >= COLS || by >= ROWS) return false;
-        if (by >= 0 && this.board[by][bx]) return false;
+        if (by >= 0 && board[by][bx]) return false;
       }
     }
     return true;
@@ -249,6 +250,66 @@ export class Tetris {
     return true;
   }
 
+  pulse() {
+    if (this.state !== 'playing' || this.energy < 100 || !this.active) return false;
+
+    // Work on a copy: an occupied column may leave no safe place to lift the
+    // active piece. A rejected pulse must leave the complete game untouched.
+    const board = copyMatrix(this.board);
+    const clears = [];
+    let movedCells = 0;
+    let points = 0;
+    let lines = this.lines;
+    let level = this.level;
+    while (true) {
+      for (let x = 0; x < COLS; x++) {
+        let bottom = ROWS - 1;
+        for (let y = ROWS - 1; y >= 0; y--) {
+          if (!board[y][x]) continue;
+          if (y !== bottom) {
+            board[bottom][x] = board[y][x];
+            board[y][x] = null;
+            movedCells++;
+          }
+          bottom--;
+        }
+      }
+      // Resolve bottom-up so each completed row is another link in the pulse.
+      // Repacking keeps the order and color of all surviving cells per column.
+      const row = board.findLastIndex(cells => cells.every(Boolean));
+      if (row < 0) break;
+      const chain = clears.length + 1;
+      const earned = Math.round(CLEAR_POINTS[1] * level * (1 + (chain - 1) * 0.25));
+      clears.push({ rows: [row], count: 1, points: earned, combo: this.combo, source: 'pulse', chain });
+      points += earned;
+      lines++;
+      level = Math.floor(lines / 10) + 1;
+      board.splice(row, 1);
+      board.unshift(Array(COLS).fill(null));
+    }
+    if (!movedCells && !clears.length) return false;
+
+    const piece = this.active;
+    const bottomRow = piece.matrix.findLastIndex(row => row.some(Boolean));
+    const minimumY = -bottomRow;
+    let y = piece.y;
+    while (!this._fits(piece.matrix, piece.x, y, board) && y >= minimumY) y--;
+    if (y < minimumY) return false;
+
+    this.board = board;
+    piece.y = y;
+    this.score += points;
+    this.lines = lines;
+    this.level = level;
+    this.energy = 0;
+    this._fallTime = 0;
+    this._lockTime = 0;
+    this._lowestY = y;
+    for (const clear of clears) this._emit('clear', clear);
+    this._emit('pulse', { cleared: clears.length, chains: clears.length, points, movedCells, energy: this.energy });
+    return true;
+  }
+
   _lock() {
     const piece = this.active;
     const cells = [];
@@ -284,6 +345,7 @@ export class Tetris {
     } else {
       this.combo = -1;
     }
+    this.energy = Math.min(100, this.energy + 8 + rows.length * 18);
     this.canHold = true;
     const spawned = this._spawn(this._takeNext());
     this._emit('lock', { cells });

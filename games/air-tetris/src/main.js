@@ -14,11 +14,15 @@ const heldInputs = new Map();
 const renderer = new Renderer($('board'), $('hold-canvas'), $('next-canvas'));
 const game = new Tetris({ onEvent: event => {
   renderer.event(event);
-  if (event.type === 'clear') {
+  if (event.type === 'clear' && event.source !== 'pulse') {
     const labels = ['', 'NICE LINE', 'DOUBLE', 'TRIPLE', 'TETRIS!'];
     toast(`${labels[event.count]} +${event.points}`);
     announce(`消除 ${event.count} 行，获得 ${event.points} 分。`);
     tone(event.count === 4 ? 'tetris' : 'clear');
+  } else if (event.type === 'pulse') {
+    toast(event.cleared ? `PULSE ×${event.chains} +${event.points}` : 'PULSE');
+    announce(`重力脉冲，消除 ${event.cleared} 行，获得 ${event.points} 分。`);
+    tone('pulse');
   } else if (event.type === 'drop' && event.hard) tone('drop');
   else if (event.type === 'rotate' || event.type === 'hold') tone('rotate');
   else if (event.type === 'over') { heldInputs.clear(); tone('over'); announce(`游戏结束，得分 ${game.score}。`); }
@@ -31,7 +35,7 @@ function unlockAudio() {
 }
 function tone(name) {
   if (!soundEnabled || !audioContext || audioContext.state !== 'running') return;
-  const notes = { rotate: [370], drop: [130, 90], clear: [523, 659, 784], tetris: [523, 659, 784, 1047], over: [330, 262, 196] }[name] || [];
+  const notes = { rotate: [370], drop: [130, 90], clear: [523, 659, 784], tetris: [523, 659, 784, 1047], over: [330, 262, 196], pulse: [196, 392, 587, 784] }[name] || [];
   notes.forEach((frequency, i) => {
     const at = audioContext.currentTime + i * .065;
     const oscillator = audioContext.createOscillator(), gain = audioContext.createGain();
@@ -50,10 +54,10 @@ function setOverlay(mode) {
   $('board-overlay').hidden = mode === 'playing';
   if (mode === 'playing') return;
   const data = {
-    idle: ['FIND YOUR FLOW', '好好玩一会儿。', '旋转、落下、消除。\n熟悉的快乐，全新的手感。', '开始游戏', '键盘 / 触屏直接玩 · 手势可随时开启'],
-    paused: ['TAKE A BREATH', '停一停，也很好。', pauseReason || '方块在这里等你。\n准备好了，就继续吧。', '继续游戏', '按 P / ESC 也可以继续'],
-    over: ['ONE MORE ROUND?', '每一局，都是新开始。', `本局 ${game.score.toLocaleString()} 分 · 消除 ${game.lines} 行\n${game.score > 0 && game.score >= best ? '新的个人最佳，做得漂亮。' : '下一次，会更有默契。'}`, '再玩一局', '最好的下一步，就是再来一次'],
-    restart: ['A FRESH START', '重新来一局？', '当前进度将重新开始。\n你的最高分会一直保留。', '重新开始', '也可以继续刚才的节奏'],
+    idle: ['AIR TETRIS', 'PULSE', '填满一行即可消除', '开始', 'ENTER 开始 · E 重力脉冲'],
+    paused: ['PAUSED', '已暂停', pauseReason || 'P / ESC 继续', '继续', ''],
+    over: ['GAME OVER', '游戏结束', `${game.score.toLocaleString()} 分 · ${game.lines} 行`, '再来一局', 'ENTER 重开'],
+    restart: ['RESTART', '重新开始？', '本局进度将清空', '重新开始', ''],
   }[mode];
   if (!data) return;
   $('overlay-eyebrow').textContent = data[0]; $('overlay-title').textContent = data[1];
@@ -65,13 +69,18 @@ function setOverlay(mode) {
 function updateUI() {
   if (game.score > best) { best = game.score; save('air-tetris-best-v2', best); }
   const mode = overlayMode === 'restart' && game.state === 'paused' ? 'restart' : game.state;
-  const key = `${game.score}/${game.lines}/${game.level}/${mode}/${game.held}/${game.canHold}/${cameraState}/${pauseReason}`;
+  const key = `${game.score}/${game.lines}/${game.level}/${game.energy}/${mode}/${game.held}/${game.canHold}/${cameraState}/${pauseReason}`;
   if (key !== uiKey) {
     uiKey = key;
     $('score').textContent = format(game.score, 6); $('best').textContent = format(best, 6);
     $('level').textContent = format(game.level); $('lines').textContent = format(game.lines);
     $('level-progress').style.width = `${(game.lines % 10) * 10}%`;
-    $('level-note').textContent = `再消除 ${10 - game.lines % 10} 行，升至下一级`;
+    $('energy').textContent = `${game.energy}%`;
+    $('energy-progress').style.width = `${game.energy}%`;
+    $('energy-meter').setAttribute('aria-valuenow', String(game.energy));
+    const pulseReady = game.state === 'playing' && game.energy === 100;
+    $('pulse-button').disabled = !pulseReady;
+    $('pulse-card').classList.toggle('ready', pulseReady);
     $('hold-empty').hidden = Boolean(game.held); $('hold-button').disabled = game.state !== 'playing' || !game.canHold;
     $('pause-button').disabled = !['playing', 'paused'].includes(game.state);
     $('restart-button').disabled = game.state === 'idle';
@@ -79,7 +88,7 @@ function updateUI() {
     $('pause-button').setAttribute('aria-label', paused ? '继续游戏' : '暂停游戏');
     $('pause-button').title = paused ? '继续（P）' : '暂停（P）';
     $('pause-button').querySelector('use').setAttribute('href', paused ? '#i-play' : '#i-pause');
-    const states = { idle: '准备就绪', playing: cameraState === 'ready' ? '隔空进行中' : '找到你的节奏', paused: '暂停片刻', over: '本局已结束' };
+    const states = { idle: 'READY', playing: cameraState === 'ready' ? 'AIR MODE' : 'LIVE', paused: 'PAUSED', over: 'GAME OVER' };
     $('game-state').replaceChildren(); const dot = document.createElement('i'); dot.className = 'live-dot'; $('game-state').append(dot, ` ${states[game.state]}`);
     document.querySelectorAll('[data-action]').forEach(button => { button.disabled = game.state !== 'playing'; });
     setOverlay(mode);
@@ -92,9 +101,6 @@ function start() {
   $('secret').hidden = true; clearTimeout(secretTimer);
   handHasControlled = false; lastSeen = performance.now();
   game.reset(); unlockAudio(); updateUI(); $('start-button').blur();
-  if (matchMedia('(max-width: 800px)').matches) {
-    document.querySelector('.play-column').scrollIntoView({ behavior: renderer.reducedMotion ? 'instant' : 'smooth', block: 'start' });
-  }
 }
 function pause(reason = '') {
   if (game.state !== 'playing') return;
@@ -118,20 +124,24 @@ function act(action, source = 'keyboard') {
   if (action === 'soft') game.softDrop();
   if (action === 'drop') game.hardDrop();
   if (action === 'hold') game.hold();
+  if (action === 'pulse' && !game.pulse()) {
+    toast(game.energy < 100 ? '能量不足' : '没有可坍缩的方块');
+  }
   updateUI();
 }
 $('start-button').addEventListener('click', () => game.state === 'paused' && overlayMode !== 'restart' ? resume() : start());
 $('overlay-secondary').addEventListener('click', resume);
-$('pause-button').addEventListener('click', togglePause);
+$('pause-button').addEventListener('click', event => { togglePause(); if (event.detail > 0) event.currentTarget.blur(); });
 $('restart-button').addEventListener('click', () => {
   if (game.state === 'over') { start(); return; }
   pause(); overlayMode = 'restart'; uiKey = ''; updateUI(); $('start-button').focus({ preventScroll: true });
 });
-$('hold-button').addEventListener('click', () => act('hold'));
+$('hold-button').addEventListener('click', event => { act('hold'); if (event.detail > 0) event.currentTarget.blur(); });
+$('pulse-button').addEventListener('click', event => { unlockAudio(); act('pulse'); if (event.detail > 0) event.currentTarget.blur(); });
 function updateSound() { $('sound-button').setAttribute('aria-pressed', String(soundEnabled)); const label = soundEnabled ? '关闭音效' : '开启音效'; $('sound-button').setAttribute('aria-label', label); $('sound-button').title = label; $('sound-button').querySelector('use').setAttribute('href', soundEnabled ? '#i-sound' : '#i-mute'); }
-$('sound-button').addEventListener('click', () => { soundEnabled = !soundEnabled; save('air-tetris-sound-v2', soundEnabled); updateSound(); unlockAudio(); tone('rotate'); });
+$('sound-button').addEventListener('click', event => { if (event.detail > 0) event.currentTarget.blur(); soundEnabled = !soundEnabled; save('air-tetris-sound-v2', soundEnabled); updateSound(); unlockAudio(); tone('rotate'); });
 
-const keyMap = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowDown: 'soft', KeyS: 'soft', ArrowUp: 'rotate', KeyW: 'rotate', KeyX: 'rotate', KeyZ: 'counter', Space: 'drop', KeyC: 'hold', ShiftLeft: 'hold', ShiftRight: 'hold' };
+const keyMap = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowDown: 'soft', KeyS: 'soft', ArrowUp: 'rotate', KeyW: 'rotate', KeyX: 'rotate', KeyZ: 'counter', Space: 'drop', KeyC: 'hold', KeyE: 'pulse', ShiftLeft: 'hold', ShiftRight: 'hold' };
 window.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName) || event.target.isContentEditable) return;
   if (event.code === 'Escape' || event.code === 'KeyP') { event.preventDefault(); if (!event.repeat) togglePause(); return; }
@@ -160,12 +170,16 @@ const air = new AirControls({ video: $('video'), canvas: $('hand-canvas'),
   onAction: action => act(action, 'gesture'),
   onStatus: ({ state, message }) => {
     const wasReady = cameraState === 'ready'; cameraState = state;
-    $('camera-status').textContent = message; $('camera-status').classList.toggle('error', state === 'error');
+    $('camera-status').textContent = state === 'off' ? '' : message; $('camera-status').classList.toggle('error', state === 'error');
+    $('camera-preview').hidden = !['loading', 'ready'].includes(state);
+    $('camera-guide').hidden = state !== 'ready';
     $('camera-preview').classList.toggle('active', state === 'ready'); $('camera-placeholder').hidden = state === 'ready';
     $('camera-badge').textContent = state === 'ready' ? 'AIR CONNECTED' : state === 'loading' ? 'CONNECTING' : 'CAMERA OFF';
-    $('camera-button').querySelector('span').textContent = state === 'loading' ? '取消加载' : state === 'ready' ? '关闭手势控制' : state === 'error' ? '重新开启手势' : '开启手势控制';
+    $('camera-button').querySelector('span').textContent = state === 'loading' ? '取消加载' : state === 'ready' ? '关闭手势' : state === 'error' ? '重试手势' : '手势控制';
+    $('camera-button').setAttribute('aria-label', state === 'loading' ? '取消开启手势' : state === 'ready' ? '关闭手势控制' : '开启手势控制');
+    $('camera-button').setAttribute('aria-pressed', String(state === 'ready'));
     $('camera-button').querySelector('.button-plus').textContent = ['loading', 'ready'].includes(state) ? '−' : '+';
-    if (state !== 'ready') { tracked = false; if (wasReady && handHasControlled && game.state === 'playing') pause('手势控制已断开。\n可以重新开启，或用键盘继续。'); handHasControlled = false; }
+    if (state !== 'ready') { tracked = false; if (wasReady && handHasControlled && game.state === 'playing') pause('手势已断开，可用键盘继续'); handHasControlled = false; }
     updateUI();
   },
   onTracking: ({ present, label, progress }) => {
@@ -176,24 +190,25 @@ const air = new AirControls({ video: $('video'), canvas: $('hand-canvas'),
   },
   onSecret: () => {
     if (!$('secret').hidden) return;
-    if (game.state === 'playing') pause('留一点心动，再继续。');
+    if (game.state === 'playing') pause();
     $('secret').hidden = false; tone('tetris');
     clearTimeout(secretTimer); secretTimer = setTimeout(() => { $('secret').hidden = true; }, 4200);
   },
 });
-$('camera-button').addEventListener('click', async () => {
+$('camera-button').addEventListener('click', async event => {
+  if (event.detail > 0) event.currentTarget.blur();
   if (cameraState === 'loading' || cameraState === 'ready') { air.stop(); return; }
-  if (game.state === 'playing') pause('先把手放进画面，熟悉一下操作。\n准备好了，点击继续游戏。');
+  if (game.state === 'playing') pause('开启手势后，点击继续');
   try { await air.start(); } catch { /* onStatus explains the error and offers retry. */ }
 });
-function leavePage() { heldInputs.clear(); pause('离开了一小会儿，已为你暂停。'); if (cameraState === 'ready' || cameraState === 'loading') air.stop(); }
-window.addEventListener('blur', () => { heldInputs.clear(); pause('窗口失去焦点，已为你暂停。'); });
+function leavePage() { heldInputs.clear(); pause('已自动暂停'); if (cameraState === 'ready' || cameraState === 'loading') air.stop(); }
+window.addEventListener('blur', () => { heldInputs.clear(); pause('已自动暂停'); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) leavePage(); });
 window.addEventListener('pagehide', leavePage);
 function frame(now) {
   const dt = previousTime ? Math.min(now - previousTime, 100) : 0; previousTime = now;
   for (const input of heldInputs.values()) if (now >= input.next && game.state === 'playing') { act(input.action); input.next = now + (input.action === 'soft' ? 40 : 75); }
-  if (cameraState === 'ready' && handHasControlled && !tracked && now - lastSeen > 1500) pause('暂时看不到你的手，已自动暂停。\n回到画面后，点击继续。');
+  if (cameraState === 'ready' && handHasControlled && !tracked && now - lastSeen > 1500) pause('手势跟踪丢失，点击继续');
   game.tick(dt); renderer.draw(game, dt); updateUI(); requestAnimationFrame(frame);
 }
 updateSound(); updateUI(); requestAnimationFrame(frame);
